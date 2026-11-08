@@ -66,46 +66,19 @@ mod asm_barier {
     pub unsafe fn zeroize_mem(ptr: *mut u8, len: usize) {
         // SAFETY: the caller must uphold the safety contract of `write_bytes`
         unsafe { ptr.write_bytes(0, len) };
+
         // Optimisation barier, so the writes can not be optimised out
+        //
+        // For miri we simply omit this; it will be unoptimised and not production anyway
+        #[cfg(not(miri))]
         unsafe {
+            // Story: loads `len` bytes from `ptr` and writes them out (IO)
             core::arch::asm!(
                 "/* {0} */",
                 in(reg) ptr,
                 options(nostack, readonly, preserves_flags),
             )
         };
-    }
-}
-
-/// Simple zeroize a byte at a time zeroizer, useful for tests and works on
-/// miri.
-///
-/// This zeroizer uses a volatile write per byte. This zeroization technique
-/// is pure Rust and available for all target platforms on stable, but very
-/// slow.
-mod fallback {
-    use super::*;
-
-    /// Zeroize the memory pointed to by `ptr` and of size `len` bytes.
-    ///
-    /// This is guarantied to be not elided by the compiler.
-    ///
-    /// # Safety
-    /// The caller *must* ensure that `ptr` is valid for writes of `len` bytes,
-    /// see the [`std::ptr`] documentation. In particular this function is
-    /// not atomic.
-    pub unsafe fn zeroize_mem(mut ptr: *mut u8, len: usize) {
-        for _i in 0..len {
-            // SAFETY: `ptr` originally pointed into an allocation of `len` bytes so now,
-            // after `_i` steps `len - _i > 0` bytes are left, so `ptr` is valid for
-            // a byte write
-            unsafe {
-                core::ptr::write_volatile(ptr, 0u8);
-            }
-            // SAFETY: after increment, `ptr` points into the same allocation if `_i == len`
-            // or one byte past it, so `add` is sound
-            ptr = unsafe { ptr.add(1) };
-        }
     }
 }
 
