@@ -20,7 +20,7 @@
 //!   in the global allocator leaks). This *could* make some exploits harder,
 //!   but not impossible.
 
-use crate::internals::mem;
+use crate::mem;
 use crate::util::{
     align_up_ptr_mut, align_up_usize, is_aligned_ptr, large_offset_from, nonnull_as_mut_ptr,
     unlikely,

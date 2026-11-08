@@ -91,7 +91,7 @@
 
 extern crate alloc;
 
-mod internals;
+mod mem;
 mod util;
 mod zeroize;
 
