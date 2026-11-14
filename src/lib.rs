@@ -1,4 +1,4 @@
-// for `volatile_memset`
+// for `unlikely`
 #![cfg_attr(feature = "nightly_core_intrinsics", feature(core_intrinsics))]
 #![cfg_attr(not(feature = "std"), no_std)]
 #![forbid(future_incompatible, unsafe_op_in_unsafe_fn)]
