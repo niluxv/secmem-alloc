@@ -69,5 +69,6 @@ pub(crate) fn is_aligned_ptr(ptr: *const u8, align: usize) -> bool {
 // actually the implementation just panics or wraps when that is not the case
 pub(crate) unsafe fn large_offset_from(ptr: *const u8, base: *const u8) -> usize {
     debug_assert!(ptr.addr() >= base.addr());
-    ptr.addr() - base.addr()
+    // SAFETY: `ptr.addr() >= base.addr()` uphold by the caller
+    unsafe { ptr.addr().unchecked_sub(base.addr()) }
 }
