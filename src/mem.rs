@@ -38,14 +38,16 @@ impl Page {
     }
 }
 
-cfg_if::cfg_if! {
-    if #[cfg(miri)] {
+cfg_select! {
+    miri => {
         mod miri;
         pub use miri::PageAllocError;
-    } else if #[cfg(unix)] {
+    }
+    unix => {
         mod unix;
         pub use unix::PageAllocError;
-    } else if #[cfg(windows)] {
+    }
+    windows => {
         mod windows;
         pub use windows::PageAllocError;
     }

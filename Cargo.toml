@@ -23,7 +23,6 @@ std = ["thiserror/std"]
 nightly = []
 
 [dependencies]
-cfg-if = "1.0"
 thiserror = { version = "2", default-features = false }
 
 [target.'cfg(unix)'.dependencies]

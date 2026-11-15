@@ -46,12 +46,14 @@ impl Page {
         // but it is available for compatibility. FreeBSD and DragonflyBSD have a NOCORE
         // flag, which hides the page from core dumps (memory dumps when the process
         // crashes).
-        cfg_if::cfg_if! {
-            if #[cfg(target_os = "redox")] {
+        cfg_select! {
+            target_os = "redox" => {
                 let flags = MapFlags::PRIVATE;
-            } else if #[cfg(any(target_os = "freebsd", target_os = "dragonfly"))] {
+            }
+            any(target_os = "freebsd", target_os = "dragonfly") => {
                 let flags = MapFlags::PRIVATE | MapFlags::NOCORE;
-            } else {
+            }
+            _ => {
                 let flags = MapFlags::PRIVATE | MapFlags::NORESERVE;
             }
         }
