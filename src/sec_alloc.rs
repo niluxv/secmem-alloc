@@ -22,13 +22,15 @@
 
 use crate::mem;
 use crate::util::{
-    align_up_ptr_mut, align_up_usize, is_aligned_ptr, large_offset_from, nonnull_as_mut_ptr,
-    unlikely,
+    align_up_ptr_mut, align_up_usize, alloc_err, is_aligned_ptr, large_offset_from,
+    nonnull_as_mut_ptr,
 };
 use crate::zeroize::zeroize_mem;
-use core::alloc::{AllocError, Allocator, Layout};
+use core::alloc::{Allocator, Layout};
 use core::cell::Cell;
 use core::ptr::{self, NonNull};
+
+type AllocResult = Result<NonNull<[u8]>, core::alloc::AllocError>;
 
 /// Memory allocator for confidential memory. See the module level
 /// documentation.
@@ -240,7 +242,7 @@ impl SecStackSinglePageAlloc {
         ptr: NonNull<u8>,
         old_layout: Layout,
         new_layout: Layout,
-    ) -> Result<NonNull<[u8]>, AllocError> {
+    ) -> AllocResult {
         // like the default implementation of `Allocator::shrink` in the standard
         // library
         debug_assert!(
@@ -281,7 +283,7 @@ impl SecStackSinglePageAlloc {
         ptr: NonNull<u8>,
         old_layout: Layout,
         new_layout: Layout,
-    ) -> Result<NonNull<[u8]>, AllocError> {
+    ) -> AllocResult {
         // like the default implementation of `Allocator::grow` in the standard library
         debug_assert!(
             new_layout.size() >= old_layout.size(),
@@ -311,7 +313,7 @@ unsafe impl Allocator for SecStackSinglePageAlloc {
     // We always return a multiple of 8 bytes and a minimal alignment of 8. This
     // allows for fast zeroization and reduces the chance for (external) memory
     // fragmentation, at the cost of increased internal memory fragmentation.
-    fn allocate_zeroed(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+    fn allocate_zeroed(&self, layout: Layout) -> AllocResult {
         debug_assert!(layout.align().is_power_of_two());
 
         // catch zero sized allocations immediately so we do not have to bother with
@@ -324,12 +326,12 @@ unsafe impl Allocator for SecStackSinglePageAlloc {
         // if rounding up to a multiple of 8 wraps a usize, the result will be 0 and
         // layout clearly doesn't fit our page, so we return an error
         let rounded_req_size = layout.size().wrapping_add(7usize) & !7usize;
-        if unlikely(rounded_req_size == 0) {
-            return Err(AllocError);
+        if rounded_req_size == 0 {
+            return alloc_err();
         }
         // error if we do not have enough space for this allocation
         if rounded_req_size > self.page.page_size() - self.stack_offset.get() {
-            return Err(AllocError);
+            return alloc_err();
         }
 
         // SAFETY: `self.stack_offset` is at most the page size so fits an `isize` and
@@ -372,8 +374,8 @@ unsafe impl Allocator for SecStackSinglePageAlloc {
             let next_aligned_ptr = unsafe { align_up_ptr_mut(stack_ptr, layout.align()) };
             // if this wraps the address space, then the result is null and the layout
             // doesn't fit the remaining memory of our page, so error
-            if unlikely(next_aligned_ptr.is_null()) {
-                return Err(AllocError);
+            if next_aligned_ptr.is_null() {
+                return alloc_err();
             }
             // offset of `next_align_ptr` relative from our base page pointer
             // SAFETY: `next_align_ptr` is higher in the memory than `stack_ptr`
@@ -381,7 +383,7 @@ unsafe impl Allocator for SecStackSinglePageAlloc {
                 unsafe { large_offset_from(next_aligned_ptr, self.page.as_ptr()) };
             // error if `next_aligned_ptr` falls outside of our page
             if next_align_pageoffset >= self.page.page_size() {
-                return Err(AllocError);
+                return alloc_err();
             }
             // the new allocation will start at `next_aligned_ptr` and be `rounded_req_size`
             // long; error if we do not have enough space for this allocation
@@ -389,7 +391,7 @@ unsafe impl Allocator for SecStackSinglePageAlloc {
             // wrap (`self.page.page_size() - next_align_pageoffset` is the
             // number of bytes available)
             if rounded_req_size > self.page.page_size() - next_align_pageoffset {
-                return Err(AllocError);
+                return alloc_err();
             }
 
             // if we reach here then [next_aligned_ptr .. next_aligned_ptr +
@@ -413,7 +415,7 @@ unsafe impl Allocator for SecStackSinglePageAlloc {
         }
     }
 
-    fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+    fn allocate(&self, layout: Layout) -> AllocResult {
         // zero initialisation doesn't come at a cost, see `allocate_zeroed`
         self.allocate_zeroed(layout)
     }
@@ -482,7 +484,7 @@ unsafe impl Allocator for SecStackSinglePageAlloc {
         ptr: NonNull<u8>,
         old_layout: Layout,
         new_layout: Layout,
-    ) -> Result<NonNull<[u8]>, AllocError> {
+    ) -> AllocResult {
         debug_assert!(
             new_layout.size() <= old_layout.size(),
             "`new_layout.size()` must be smaller than or equal to `old_layout.size()`"
@@ -572,7 +574,7 @@ unsafe impl Allocator for SecStackSinglePageAlloc {
         ptr: NonNull<u8>,
         old_layout: Layout,
         new_layout: Layout,
-    ) -> Result<NonNull<[u8]>, AllocError> {
+    ) -> AllocResult {
         debug_assert!(
             new_layout.size() >= old_layout.size(),
             "`new_layout.size()` must be greater than or equal to `old_layout.size()`"
@@ -607,8 +609,8 @@ unsafe impl Allocator for SecStackSinglePageAlloc {
                 let new_rounded_size: usize = align_up_usize(new_layout.size(), 8);
                 // if this wraps the address space, then the result is 0 and the layout doesn't
                 // fit the remaining memory of our page, so error
-                if unlikely(new_rounded_size == 0) {
-                    return Err(AllocError);
+                if new_rounded_size == 0 {
+                    return alloc_err();
                 }
 
                 // SAFETY: this doesn't overflow as `ptr` was returned by a previous allocation
@@ -621,7 +623,7 @@ unsafe impl Allocator for SecStackSinglePageAlloc {
                 // page that is used (without counting the allocation currently
                 // being resized)
                 if new_rounded_size > self.page.page_size() - alloc_start_offset {
-                    return Err(AllocError);
+                    return alloc_err();
                 }
 
                 // if we get here then the resized allocation fits the rest of our memory page
@@ -653,12 +655,7 @@ unsafe impl Allocator for SecStackSinglePageAlloc {
         unsafe { self.realloc_grow(ptr, old_layout, new_layout) }
     }
 
-    unsafe fn grow(
-        &self,
-        ptr: NonNull<u8>,
-        old_layout: Layout,
-        new_layout: Layout,
-    ) -> Result<NonNull<[u8]>, AllocError> {
+    unsafe fn grow(&self, ptr: NonNull<u8>, old_layout: Layout, new_layout: Layout) -> AllocResult {
         // SAFETY: caller must uphold safety contract of `Allocator::grow_zeroed`
         unsafe { self.grow_zeroed(ptr, old_layout, new_layout) }
     }

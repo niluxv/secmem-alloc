@@ -16,14 +16,11 @@ pub(crate) use debug_assert_abort;
 
 use core::ptr::NonNull;
 
-pub(crate) fn unlikely(b: bool) -> bool {
-    cfg_if::cfg_if! {
-        if #[cfg(feature = "nightly_core_intrinsics")] {
-            core::intrinsics::unlikely(b)
-        } else {
-            b
-        }
-    }
+/// Return `Err(AllocError)`, with a hint that the code branch is unlikely.
+#[inline(always)]
+pub(crate) fn alloc_err<T>() -> Result<T, core::alloc::AllocError> {
+    core::hint::cold_path();
+    Err(core::alloc::AllocError)
 }
 
 /// Stable version of nightly only `NonNull::<[T]>::as_mut_ptr` from std.

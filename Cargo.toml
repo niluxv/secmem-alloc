@@ -20,10 +20,7 @@ all-features = true
 [features]
 default = ["std"]
 std = ["thiserror/std"]
-nightly_core_intrinsics = []
-nightly = [
-    "nightly_core_intrinsics",
-]
+nightly = []
 
 [dependencies]
 cfg-if = "1.0"
