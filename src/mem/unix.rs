@@ -49,13 +49,13 @@ impl Page {
         cfg_select! {
             target_os = "redox" => {
                 let flags = MapFlags::PRIVATE;
-            }
+            },
             any(target_os = "freebsd", target_os = "dragonfly") => {
                 let flags = MapFlags::PRIVATE | MapFlags::NOCORE;
-            }
+            },
             _ => {
                 let flags = MapFlags::PRIVATE | MapFlags::NORESERVE;
-            }
+            },
         }
 
         let page_ptr: *mut c_void =

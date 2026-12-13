@@ -38,8 +38,17 @@ impl Page {
 }
 
 cfg_select! {
-    miri => { #[path = "miri.rs"] mod platform; }
-    unix => { #[path = "unix.rs"] mod platform; }
-    windows => { #[path = "windows.rs"] mod platform; }
+    miri => {
+        #[path = "miri.rs"]
+        mod platform;
+    },
+    unix => {
+        #[path = "unix.rs"]
+        mod platform;
+    },
+    windows => {
+        #[path = "windows.rs"]
+        mod platform;
+    },
 }
 pub use platform::PageAllocError;
