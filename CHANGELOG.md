@@ -1,6 +1,23 @@
 # Changelog
 
+## 0.5.0 - 2026-12-13
+__Notice__: Previous versions starting with `0.3.0` depend on the
+`allocator-api2` which is known to be **unsound**!
+
+### Changed
+- **Breaking:** Renamed `SinglePageBumpAlloc` to `SinglePageBumpAlloc`
+- **Breaking:** Removed `nightly_core_instrinsics` and `nightly_allocator_api` features
+- **Breaking:** Use newly stabilized allocator API in `core`/`std` instead of
+  `allocator-api2` crate 
+- Updated MSRV to `1.100`
+
+### Internal
+- Largely rewrote `SinglePageBumpAlloc` implementation; should be slightly more efficient
+- Updated `windows` dependency to version `0.62`
+
 ## 0.4.0 - 2025-03-23
+__Notice__: Yanked because of unsoundness in `allocator-api2`.
+
 ### Added
 - Added `Display` and `Error` trait implementations for some error structs in no-std mode (i.e.
   when the default `std` feature is disabled).
@@ -16,6 +33,8 @@
 - Updated `rustix` dependency to version `1`, `thiserror` to `2` and `windows` to `0.61.1`.
 
 ## 0.3.0 - 2024-08-20
+__Notice__: Yanked because of unsoundness in `allocator-api2`.
+
 ### Changed
 - **Breaking:** Removed `boxed` module. `Box` is now available in the `allocator_api` module.
 - **Breaking:** Allocators are no longer generic over a `Zeroizer`, but always use the default.

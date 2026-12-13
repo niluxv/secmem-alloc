@@ -6,10 +6,10 @@
 //!
 //! The allocator tries to never get swapped out using `mlock` on linux. The
 //! amount of memory that can be `mlock`ed is very limited for unprivileged
-//! processes so use with care. Allocating too much memory using this allocator
-//! (exceeding the `mlock` limit) causes the program to OOM abort using
-//! [`alloc::alloc::handle_alloc_error`]. A process with `CAP_SYS_RESOURCE` can
-//! change the `mlock` limit using `setrlimit` from libc.
+//! processes so use with care. Allocating large amounts of memory with these
+//! allocators could causes the program to abort due to an out-of-memory
+//! condition. A process with `CAP_SYS_RESOURCE` can change the `mlock` limit
+//! using `setrlimit` from libc.
 //!
 //! Various security measures are implemented:
 //! - Zeroization of memory on drop.

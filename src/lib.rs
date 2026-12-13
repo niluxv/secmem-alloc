@@ -71,24 +71,14 @@
 //! - `std` (default): Enable functionality that requires `std`. Currently only
 //!   required for `Error` implements and required for tests. This feature is
 //!   enabled by default.
-//! - `nightly_core_intrinsics` (requires nightly): Use the intrinsics from the
-//!   standard library (actually the `core` crate), gated behind the
-//!   nightly-only feature `core_intrinsics`. This allows for a slightly faster
-//!   [`zeroize_mem`] implementation, and various other small optimisations.
-//!   This feature requires a nightly compiler.
-//! - `nightly` (requires nightly): Enable all nightly-only features (i.e. the
-//!   above two). Enabling this feature is highly recommended when a nightly
-//!   compiler is available. This feature requires a nightly compiler.
+//! - `nightly` (requires nightly): Enable some small improvements that are only
+//!   possible with nightly features. This feature requires a nightly compiler.
 //!
 //!
 //! # MSRV Policy
-//! Since this crate still depends on several nightly features for optimal
-//! functioning, the MSRV is expected to track the latest stable relatively
-//! closely. Therefore, we might bump the MSRV in patch version bumps. This
-//! shouldn't be an issue given the new MSRV aware dependency resolver in
-//! cargo. This policy might change as more unstable features get stabilised.
-
-extern crate alloc;
+//! We might bump the MSRV in patch version bumps. This shouldn't be an issue
+//! given the new MSRV aware dependency resolver in cargo. This policy might
+//! change as more unstable features get stabilised.
 
 mod mem;
 mod util;
