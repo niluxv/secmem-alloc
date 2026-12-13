@@ -103,12 +103,14 @@ impl SinglePageBumpAlloc {
             is_aligned_ptr(self.page.as_ptr(), 8),
             "`page.ptr` should be 8 bytes aligned"
         );
-        assert_eq!(
-            stack_offset % 8,
-            0,
+        assert!(
+            stack_offset.is_multiple_of(8),
             "`stack_offset` should be a multiple of 8"
         );
-        assert_eq!(bytes_left % 8, 0, "`bytes_left` should be a multiple of 8");
+        assert!(
+            bytes_left.is_multiple_of(8),
+            "`bytes_left` should be a multiple of 8"
+        );
         assert!(
             stack_offset.checked_add(bytes_left).is_some(),
             "`stack_offset + bytes_left` shouldn't wrap"
@@ -211,7 +213,7 @@ impl SinglePageBumpAlloc {
     unsafe fn advance_stack(&self, advance: usize) {
         // SAFETY: we only panic if the caller didn't uphold the safety contract
         debug_assert!(advance <= self.bytes_left.get());
-        debug_assert_eq!(advance % 8, 0);
+        debug_assert!(advance.is_multiple_of(8));
 
         // SAFETY: doesn't wrap
         let new_stack_offset = unsafe { self.stack_offset.get().unchecked_add(advance) };
@@ -235,7 +237,7 @@ impl SinglePageBumpAlloc {
     unsafe fn recede_stack(&self, recess: usize) {
         // SAFETY: we only panic if the caller didn't uphold the safety contract
         debug_assert!(recess <= self.stack_offset.get());
-        debug_assert_eq!(recess % 8, 0);
+        debug_assert!(recess.is_multiple_of(8));
 
         // SAFETY: doesn't wrap
         let new_stack_offset = unsafe { self.stack_offset.get().unchecked_sub(recess) };

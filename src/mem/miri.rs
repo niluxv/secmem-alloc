@@ -1,6 +1,7 @@
 //! Miri shims for memory management. Not accurate, but better than nothing.
 
 use super::Page;
+use core::alloc::Layout;
 use core::ptr::NonNull;
 
 /// Page size shim for miri.
@@ -12,7 +13,7 @@ pub fn page_size() -> usize {
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum PageAllocError {
     #[error("trying to create invalid layout")]
-    Layout(std::alloc::LayoutError),
+    Layout(core::alloc::LayoutError),
     #[error("could not allocate memory")]
     Alloc,
     #[error("could not lock memory")]
@@ -25,8 +26,8 @@ impl Page {
         let page_size = page_size();
 
         //libc::mmap(_addr, page_size, _prot, _flags, _fd, _offset)
-        let layout = std::alloc::Layout::from_size_align(page_size, page_size)
-            .map_err(|e| PageAllocError::Layout(e))?;
+        let layout =
+            Layout::from_size_align(page_size, page_size).map_err(|e| PageAllocError::Layout(e))?;
         let page_ptr: *mut u8 = unsafe { std::alloc::alloc_zeroed(layout) };
 
         if page_ptr.is_null() {
@@ -73,7 +74,7 @@ impl Drop for Page {
         let page_size = self.size();
 
         //libc::munmap(ptr, self.page_size());
-        let layout = std::alloc::Layout::from_size_align(page_size, page_size).unwrap();
+        let layout = Layout::from_size_align(page_size, page_size).unwrap();
         // SAFETY: we allocated this page in the constructor so it is safe to deallocate
         // now.
         unsafe { std::alloc::dealloc(ptr, layout) };
