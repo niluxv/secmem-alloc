@@ -9,20 +9,18 @@
 //! processes so use with care. Allocating too much memory using this allocator
 //! (exceeding the `mlock` limit) causes the program to OOM abort using
 //! [`alloc::alloc::handle_alloc_error`]. A process with `CAP_SYS_RESOURCE` can
-//! change the `mlock` limit using `setrlimit` from libc (available in rust
-//! through the `secmem-proc` crate).
+//! change the `mlock` limit using `setrlimit` from libc.
 //!
 //! Various security measures are implemented:
 //! - Zeroization of memory on drop.
 //! - Non-swappable locked memory.
 //! - Memory is not in the program break or global allocator memory pool,
 //!   therefore at a less predictable address (even when the address to memory
-//!   in the global allocator leaks). This *could* make some exploits harder,
-//!   but not impossible.
+//!   in the global allocator leaks). This *could* make some exploits a little harder.
 
 use crate::mem;
 use crate::util::{
-    align_up_ptr_mut, align_up_usize, alloc_err, is_aligned_ptr, large_offset_from,
+    abort, align_up_ptr_mut, align_up_usize, alloc_err, is_aligned_ptr, large_offset_from,
     nonnull_as_mut_ptr,
 };
 use crate::zeroize::zeroize_mem;
@@ -32,33 +30,29 @@ use core::ptr::{self, NonNull};
 
 type AllocResult = Result<NonNull<[u8]>, core::alloc::AllocError>;
 
-/// Memory allocator for confidential memory. See the module level
-/// documentation.
+/// Memory allocator for confidential memory, see module-level documentation.
 ///
-/// Memory allocator which is backed by a single page of memory. Allocation
-/// works like in a bump allocator. This is very efficient for stacked
-/// allocations, i.e. a latter allocation drops before an earlier allocation. If
-/// allocations are deallocated in a different order, then memory can not be
-/// reused until everything is deallocated.
+/// Bump allocator backed by a single page of memory. This is efficient for
+/// stacked when allocations are performed in a stack-like manner, or all
+/// deallocated around the same time. See "memory fragmentation".
 ///
 /// Since the allocator is backed by a single page, only 4 KiB of memory (on
 /// Linux with default configuration) can be allocated with a single. Exceeding
-/// this limit causes the allocator to error on allocation requests!
+/// this limit causes the allocator to return an error on allocation requests.
+/// Most collection types will panic or abort the process upon such error.
 ///
 /// This is not a zero sized type and should not be dropped before all it's
 /// memory is deallocated. The same allocator instance must be used for
 /// allocation and deallocation.
 ///
-/// # Panics
-/// If debug assertions are enabled, *some* of the safety requirement for using
-/// the allocator are checked. In addition, memory leaks are then checked (at
-/// drop). Therefore, memory allocated with this allocated should not leak!
+/// # Panics / aborts
+/// If debug assertions are enabled, some of the safety requirement for using
+/// the allocator are checked. In addition, memory leaks are always checked at
+/// drop. Don't drop the allocator before all allocations are deallocated!
 ///
 /// # Errors
 /// Allocation functions return errors when the requested allocation does not
-/// fit what is left of the backing page of memory. In addition, zero sized
-/// allocations are not allowed (but cause only an allocation error, no UB like
-/// with `GlobalAlloc`).
+/// fit what is left of the backing page of memory.
 ///
 /// # Memory fragmentation
 /// This allocator is basically a bump allocator, and hence suffers from memory
@@ -129,16 +123,22 @@ impl SecStackSinglePageAlloc {
     }
 }
 
-#[cfg(debug_assertions)]
 impl Drop for SecStackSinglePageAlloc {
     fn drop(&mut self) {
-        // check for leaks
-        assert_eq!(self.n_allocations.get(), 0, "memory leak");
-        // check that the entire page contains only zeroized memory
-        for offset in 0..self.page.size() {
-            // SAFETY: `offset` is in-bounds of the memory page
-            let byte = unsafe { self.page.offset(offset).read() };
-            assert!(byte == 0);
+        // SAFETY: if any memory leaked, we need to abort since we are about to
+        // deallocate the backing memory
+        if self.n_allocations.get() != 0 {
+            abort();
+        }
+
+        // In debug mode, check that the entire page contains only zeroized memory
+        #[cfg(debug_assertions)]
+        {
+            for offset in 0..self.page.size() {
+                // SAFETY: `offset` is in-bounds of the memory page
+                let byte = unsafe { self.page.offset(offset).read() };
+                assert!(byte == 0);
+            }
         }
     }
 }

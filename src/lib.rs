@@ -1,6 +1,8 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 #![forbid(future_incompatible, unsafe_op_in_unsafe_fn)]
 #![warn(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+// on non-std we can only abort on nightly
+#![cfg_attr(feature = "nightly", feature(abort_immediate))]
 // on nightly, enable some unstable lints
 #![cfg_attr(
     feature = "nightly",

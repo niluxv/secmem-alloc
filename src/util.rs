@@ -60,3 +60,17 @@ pub(crate) unsafe fn large_offset_from(ptr: *const u8, base: *const u8) -> usize
     // SAFETY: `ptr.addr() >= base.addr()` uphold by the caller
     unsafe { ptr.addr().unchecked_sub(base.addr()) }
 }
+
+pub(crate) fn abort() -> ! {
+    cfg_select! {
+        feature = "std" => std::process::abort(),
+        feature = "nightly" => core::panic::abort_immediate(),
+        any(target_arch = "x86", target_arch = "x86_64") => unsafe {
+            core::arch::asm!("ud2", options(noreturn))
+        },
+        any(target_arch = "arm", target_arch = "aarch64") => unsafe {
+            core::arch::asm!("udf #0", options(noreturn))
+        },
+        _ => loop {},
+    }
+}
