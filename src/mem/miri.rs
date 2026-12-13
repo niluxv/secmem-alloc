@@ -38,7 +38,6 @@ impl Page {
             };
             Ok(Self {
                 page_ptr,
-                page_size,
                 _phantom_pagemem: core::marker::PhantomData,
             })
         }
@@ -47,8 +46,8 @@ impl Page {
     fn mlock(&mut self) -> Result<(), PageAllocError> {
         let res = {
             //libc::mlock(self.as_c_ptr_mut(), self.page_size())
-            let _ptr = self.as_ptr_mut();
-            let _ps = self.page_size();
+            let _ptr = self.as_ptr();
+            let _ps = self.size();
             0
         };
 
@@ -70,8 +69,8 @@ impl Page {
 #[cfg(not(tarpaulin_include))]
 impl Drop for Page {
     fn drop(&mut self) {
-        let ptr = self.as_ptr_mut();
-        let page_size = self.page_size();
+        let ptr = self.as_ptr();
+        let page_size = self.size();
 
         //libc::munmap(ptr, self.page_size());
         let layout = std::alloc::Layout::from_size_align(page_size, page_size).unwrap();

@@ -72,83 +72,72 @@ type AllocResult = Result<NonNull<[u8]>, core::alloc::AllocError>;
 /// last created allocation, and request at most 8 byte alignment for all but
 /// the first allocation.
 pub struct SecStackSinglePageAlloc {
-    /// The number of bytes currently allocated.
-    bytes: Cell<usize>,
-    /// Page of allocated mlocked memory.
+    /// The number of current non-zero allocations.
+    // This could even be a `u16`. That would support up to 64Ki allocations,
+    // and since each allocation is at least 8 bytes, page sizes of up to
+    // 8B * 64Ki = 512KiB. However, using a smaller integer here doesn't
+    // decrease the overall size of the struct, since the size has to be a
+    // multiple of the alignment (= size of `usize` in bytes).
+    n_allocations: Cell<usize>,
+    /// Our allocated mlocked page of memory.
     page: mem::Page,
-    // /// Top of the stack, i.e. pointer to the first byte of available memory.
-    // stack_ptr: Cell<NonNull<u8>>,
-    /// Top of the stack, i.e. offset to the first byte of available memory.
+    /// Top of the stack as an offset from `self.page.as_ptr()`, i.e. offset to the first byte of
+    /// available memory.
     ///
-    /// This is at most the page size.
-    /// Page size always fits an `isize` so this can safely be cast to an
-    /// `isize`.
-    // SAFETY INVARIANT: always a multiple of 8
-    // SAFETY INVARIANT: at most page size (`self.page.page_size()`)
+    /// Always a multiple of 8. The sum of this and `bytes_left` is the page size.
+    // SAFETY INVARIANT: multiple of 8
+    // SAFETY INVARIANT: `stack_offset + bytes_left` doesn't wrap and is the size of the page
     stack_offset: Cell<usize>,
+    /// The number of bytes left until we exhaust our page.
+    ///
+    /// Always a multiple of 8. The sum of this and `stack_offset` is the page size.
+    // SAFETY INVARIANT: multiple of 8
+    // SAFETY INVARIANT: `stack_offset + bytes_left` doesn't wrap and is the size of the page
+    bytes_left: Cell<usize>,
 }
 
 impl SecStackSinglePageAlloc {
     #[cfg(test)]
     /// Panic on inconsistent internal state.
     fn consistency_check(&self) {
-        let bytes = self.bytes.get();
+        let n_allocations = self.n_allocations.get();
         let stack_offset = self.stack_offset.get();
-        assert!(
-            stack_offset % 8 == 0,
-            "safety critical SecStackSinglePageAlloc invariant: offset alignment"
-        );
-        assert!(
-            stack_offset <= self.page.page_size(),
-            "safety critical SecStackSinglePageAlloc invariant: offset in page size"
-        );
+        let bytes_left = self.bytes_left.get();
         assert!(
             is_aligned_ptr(self.page.as_ptr(), 8),
-            "safety critical SecStackSinglePageAlloc invariant: page alignment"
+            "`page.ptr` should be 8 bytes aligned"
+        );
+        assert_eq!(
+            stack_offset % 8,
+            0,
+            "`stack_offset` should be a multiple of 8"
+        );
+        assert_eq!(bytes_left % 8, 0, "`bytes_left` should be a multiple of 8");
+        assert!(
+            stack_offset.checked_add(bytes_left).is_some(),
+            "`stack_offset + bytes_left` shouldn't wrap"
+        );
+        assert_eq!(
+            stack_offset + bytes_left,
+            self.page.size(),
+            "`stack_offset + bytes_left` shouldn't wrap"
         );
         assert!(
-            bytes <= stack_offset,
-            "critical SecStackSinglePageAlloc consistency: allocated bytes in offset"
-        );
-        assert!(
-            bytes % 8 == 0,
-            "SecStackSinglePageAlloc consistency: allocated bytes 8 multiple"
+            n_allocations <= stack_offset,
+            "`n_allocations` should be less than `stack_offset`"
         );
     }
 }
 
 #[cfg(debug_assertions)]
 impl Drop for SecStackSinglePageAlloc {
-    // panic in drop leads to abort, so we better just abort
-    // however, abort is only stably available with `std` (not `core`)
-    #[cfg(feature = "std")]
     fn drop(&mut self) {
         // check for leaks
-        if self.bytes.get() != 0 {
-            std::process::abort();
-        }
+        assert_eq!(self.n_allocations.get(), 0, "memory leak");
         // check that the entire page contains only zeroized memory
-        let page_ptr: *const u8 = self.page.as_ptr();
-        for offset in 0..self.page.page_size() {
-            // SAFETY: `page_ptr + offset` still points into the memory page, but `offset`
-            // doesn't necessarily fit `isize` so we have to use `wrapping_add`
-            let byte = unsafe { page_ptr.wrapping_add(offset).read() };
-            if byte != 0 {
-                std::process::abort();
-            }
-        }
-    }
-
-    #[cfg(not(feature = "std"))]
-    fn drop(&mut self) {
-        // check for leaks
-        debug_assert!(self.bytes.get() == 0);
-        // check that the entire page contains only zeroized memory
-        let page_ptr: *const u8 = self.page.as_ptr();
-        for offset in 0..self.page.page_size() {
-            // SAFETY: `page_ptr + offset` still points into the memory page, but `offset`
-            // doesn't necessarily fit `isize` so we have to use `wrapping_add`
-            let byte = unsafe { page_ptr.wrapping_add(offset).read() };
+        for offset in 0..self.page.size() {
+            // SAFETY: `offset` is in-bounds of the memory page
+            let byte = unsafe { self.page.offset(offset).read() };
             assert!(byte == 0);
         }
     }
@@ -171,12 +160,11 @@ impl SecStackSinglePageAlloc {
     /// limit using `setrlimit` from libc.
     pub fn new() -> Result<Self, mem::PageAllocError> {
         let page = mem::Page::alloc_new_lock()?;
-        //let stack_ptr = page.page_ptr_nonnull();
         Ok(Self {
-            bytes: Cell::new(0),
-            page,
-            //stack_ptr,
+            n_allocations: Cell::new(0),
             stack_offset: Cell::new(0),
+            bytes_left: Cell::new(page.size()),
+            page,
         })
     }
 }
@@ -210,6 +198,78 @@ impl SecStackSinglePageAlloc {
         alloc_end_offset == self.stack_offset.get()
     }
 
+    /// Update the allocators metadata to match advancing the stack pointer by `advance` bytes,
+    /// and update count of allocated bytes with `alloc_size`.
+    ///
+    /// Internal function used in the allocation function.
+    ///
+    /// # Safety
+    /// `advance` must be a multiple of 8, and `advance` bounded by `self.bytes_left`.
+    #[inline]
+    unsafe fn advance_stack(&self, advance: usize) {
+        debug_assert!(advance <= self.bytes_left.get());
+        debug_assert_eq!(advance % 8, 0);
+
+        // SAFETY: doesn't wrap
+        let new_stack_offset = unsafe { self.stack_offset.get().unchecked_add(advance) };
+        // SAFETY: stays multiple of 8
+        self.stack_offset.set(new_stack_offset);
+
+        // SAFETY: doesn't wrap
+        let new_bytes_left = unsafe { self.bytes_left.get().unchecked_sub(advance) };
+        // SAFETY: stays multiple of 8
+        self.bytes_left.set(new_bytes_left);
+    }
+
+    /// Update the allocators metadata to match receding the stack pointer by `advance` bytes,
+    /// and update count of allocated bytes with `alloc_size`.
+    ///
+    /// Internal function used in the allocation function.
+    ///
+    /// # Safety
+    /// `recess` must be a multiple of 8 and bounded by `self.stack_offset`.
+    #[inline]
+    unsafe fn recede_stack(&self, recess: usize) {
+        debug_assert!(recess <= self.stack_offset.get());
+        debug_assert_eq!(recess % 8, 0);
+
+        // SAFETY: doesn't wrap
+        let new_stack_offset = unsafe { self.stack_offset.get().unchecked_sub(recess) };
+        // SAFETY: stays multiple of 8
+        self.stack_offset.set(new_stack_offset);
+
+        // SAFETY: doesn't wrap
+        let new_bytes_left = unsafe { self.bytes_left.get().unchecked_add(recess) };
+        // SAFETY: stays multiple of 8
+        self.bytes_left.set(new_bytes_left);
+    }
+
+    /// Increment the allocation count.
+    ///
+    /// The allocation count keeps track of the current number of non-zero-sized
+    /// allocations made with the allocator.
+    fn increment_alloc_count(&self) {
+        self.n_allocations.set(self.n_allocations.get() + 1);
+    }
+
+    /// Decrement the allocation count.
+    ///
+    /// The allocation count keeps track of the current number of non-zero-sized
+    /// allocations made with the allocator.
+    fn decrement_alloc_count(&self) {
+        self.n_allocations.set(self.n_allocations.get() - 1);
+    }
+
+    /// Reset the allocator to its fresh state.
+    ///
+    /// # Safety
+    /// There must be no currently allocated blocks for `self`.
+    unsafe fn reset(&self) {
+        self.stack_offset.set(0);
+        self.n_allocations.set(0);
+        self.bytes_left.set(self.page.size());
+    }
+
     /// Create a zero-sized allocation.
     ///
     /// # Safety
@@ -235,16 +295,14 @@ impl SecStackSinglePageAlloc {
     /// cannot be reused.
     ///
     /// # Safety
-    /// Safety contract of this function is identical to that of
-    /// [`Allocator::shrink`].
+    /// Safety contract of this function is identical to that of [`Allocator::shrink`].
     pub unsafe fn realloc_shrink(
         &self,
         ptr: NonNull<u8>,
         old_layout: Layout,
         new_layout: Layout,
     ) -> AllocResult {
-        // like the default implementation of `Allocator::shrink` in the standard
-        // library
+        // default implementation of `Allocator::shrink` from std
         debug_assert!(
             new_layout.size() <= old_layout.size(),
             "`new_layout.size()` must be smaller than or equal to `old_layout.size()`"
@@ -253,17 +311,62 @@ impl SecStackSinglePageAlloc {
         let new_ptr = self.allocate(new_layout)?;
 
         // SAFETY: because `new_layout.size()` must be lower than or equal to
-        // `old_layout.size()`, both the old and new memory allocation are valid for
-        // reads and writes for `new_layout.size()` bytes. Also, because the old
-        // allocation wasn't yet deallocated, it cannot overlap `new_ptr`. Thus,
-        // the call to `copy_nonoverlapping` is safe. The safety contract for
-        // `dealloc` must be upheld by the caller.
+        // `old_layout.size()`, both the old and new memory allocation are valid for reads and
+        // writes for `new_layout.size()` bytes. Also, because the old allocation wasn't yet
+        // deallocated, it cannot overlap `new_ptr`. Thus, the call to `copy_nonoverlapping` is
+        // safe. The safety contract for `dealloc` must be upheld by the caller.
         unsafe {
             ptr::copy_nonoverlapping(ptr.as_ptr(), nonnull_as_mut_ptr(new_ptr), new_layout.size());
             self.deallocate(ptr, old_layout);
         }
 
         Ok(new_ptr)
+    }
+
+    /// Like [`Allocator::shrink`] but when the current alignment suffices.
+    ///
+    /// # Safety
+    /// As for [`Allocator::shrink`], except that the alignment for the layouts
+    /// is not passed in as an argument. In particular `new_size` must be at
+    /// most `old_size`.
+    pub unsafe fn shrink_in_place(
+        &self,
+        ptr: NonNull<u8>,
+        old_size: usize,
+        new_size: usize,
+    ) -> AllocResult {
+        debug_assert!(new_size <= old_size);
+
+        // round size to `8` to obtain the originally allocated size
+        let rounded_size: usize = align_up_usize(old_size, 8);
+
+        // SAFETY: `new_size <= old_size` so addition stays in-bounds of the
+        // page and the subtraction doesn't wrap, and the new pointer-size pair
+        // is in-bounds of the page
+        unsafe {
+            zeroize_mem(
+                ptr.add(new_size).as_ptr(),
+                rounded_size.unchecked_sub(new_size),
+            )
+        };
+
+        let new_rounded_size: usize = align_up_usize(new_size, 8);
+
+        if self.ptr_is_last_allocation(ptr, rounded_size) {
+            // SAFETY: doesn't wrap since `new_size <= old_size`, and rounding
+            // preserves the inequality
+            let size_decrease = unsafe { rounded_size.unchecked_sub(new_rounded_size) };
+
+            // SAFETY: `size_decrease` is at most the allocation size
+            unsafe { self.recede_stack(size_decrease) };
+        }
+
+        // if the allocation is not the final one then there is no point in
+        // shrinking, but we have to still do it since otherwise the user might
+        // write to the "excess" memory and then deallocate with the layout that
+        // was passed to `shrink`, and we wouldn't zeroize the excess memory
+
+        Ok(NonNull::slice_from_raw_parts(ptr, new_rounded_size))
     }
 
     /// Reallocate allocation into a larger one.
@@ -284,7 +387,7 @@ impl SecStackSinglePageAlloc {
         old_layout: Layout,
         new_layout: Layout,
     ) -> AllocResult {
-        // like the default implementation of `Allocator::grow` in the standard library
+        // default implementation of `Allocator::grow` from std
         debug_assert!(
             new_layout.size() >= old_layout.size(),
             "`new_layout.size()` must be greater than or equal to `old_layout.size()`"
@@ -293,11 +396,10 @@ impl SecStackSinglePageAlloc {
         let new_ptr = self.allocate(new_layout)?;
 
         // SAFETY: because `new_layout.size()` must be greater than or equal to
-        // `old_layout.size()`, both the old and new memory allocation are valid for
-        // reads and writes for `old_layout.size()` bytes. Also, because the old
-        // allocation wasn't yet deallocated, it cannot overlap `new_ptr`. Thus,
-        // the call to `copy_nonoverlapping` is safe. The safety contract for
-        // `dealloc` must be upheld by the caller.
+        // `old_layout.size()`, both the old and new memory allocation are valid for reads and
+        // writes for `old_layout.size()` bytes. Also, because the old allocation wasn't yet
+        // deallocated, it cannot overlap `new_ptr`. Thus, the call to `copy_nonoverlapping` is
+        // safe. The safety contract for `dealloc` must be upheld by the caller.
         unsafe {
             ptr::copy_nonoverlapping(ptr.as_ptr(), nonnull_as_mut_ptr(new_ptr), old_layout.size());
             self.deallocate(ptr, old_layout);
@@ -323,95 +425,77 @@ unsafe impl Allocator for SecStackSinglePageAlloc {
             // `Layout` type
             return Ok(unsafe { Self::allocate_zerosized(layout.align()) });
         }
-        // if rounding up to a multiple of 8 wraps a usize, the result will be 0 and
-        // layout clearly doesn't fit our page, so we return an error
+        // if the request is larger than the number of bytes we have left at till the end of our
+        // page, then we can't satisfy the request, so error out
+        if layout.size() > self.bytes_left.get() {
+            return alloc_err();
+        }
+        // thus `layout.size() <= self.bytes_left`, but `self.bytes_left` is a multiple of 8,
+        // so we can round up to a multiple of 8, preserving the inequality
         let rounded_req_size = layout.size().wrapping_add(7usize) & !7usize;
-        if rounded_req_size == 0 {
-            return alloc_err();
-        }
-        // error if we do not have enough space for this allocation
-        if rounded_req_size > self.page.page_size() - self.stack_offset.get() {
-            return alloc_err();
-        }
+        // thus `rounded_req_size <= self.bytes_left`
 
         // SAFETY: `self.stack_offset` is at most the page size so fits an `isize` and
         // the addition does not wrap.
         // SAFETY: `self.stack_offset` is at most the page size so the result of `add`
         // still points into the mapped memory page or one byte after it
         // SAFETY: hence the use of `add` is sound
-        let stack_ptr: *mut u8 = unsafe { self.page.as_ptr_mut().add(self.stack_offset.get()) };
+        let stack_ptr = unsafe { self.page.offset(self.stack_offset.get()) };
         // also the pointer is 8 byte aligned since `self.stack_offset` is a multiple of
-        // 8 and the page pointer is page aligned, so also 8 byte aligned
+        // 8 and the page pointer is page aligned
 
-        // we use a minimum alignment of 8 since this allows a fast path for many
-        // zeroizers and reduces external memory fragmentation
+        // we use a minimum alignment of 8 since this is fast for zeroizers and reduces external
+        // memory fragmentation
         if layout.align() <= 8 {
             // fast path for low align
-            debug_assert!(
-                layout.align() == 1
-                    || layout.align() == 2
-                    || layout.align() == 4
-                    || layout.align() == 8
-            );
 
-            let alloc_slice_ptr: *mut [u8] =
-                ptr::slice_from_raw_parts_mut(stack_ptr, rounded_req_size);
-            // SAFETY: the page pointer is nonnull and the addition doesn't wrap so the
-            // result is nonnull
-            let alloc_slice_ptr: NonNull<[u8]> = unsafe { NonNull::new_unchecked(alloc_slice_ptr) };
-
-            // SAFETY: rounded_req_size is a multiple of 8 (by rounding) so that
-            // `self.stack_offset` stays a multiple of 8
-            self.stack_offset
-                .set(self.stack_offset.get() + rounded_req_size);
-
-            self.bytes.set(self.bytes.get() + rounded_req_size);
-            Ok(alloc_slice_ptr)
+            // SAFETY: `rounded_req_size` is a multiple of 8 and bounded by `self.bytes_left`
+            unsafe { self.advance_stack(rounded_req_size) };
+            self.increment_alloc_count();
+            Ok(NonNull::<[u8]>::slice_from_raw_parts(
+                stack_ptr,
+                rounded_req_size,
+            ))
         } else {
             // slower path for large align
+
             // first pointer >= `stack_ptr` which is `layout.align()` bytes aligned
             // SAFETY: `layout.align()` is a power of 2
-            let next_aligned_ptr = unsafe { align_up_ptr_mut(stack_ptr, layout.align()) };
+            let next_aligned_ptr = unsafe { align_up_ptr_mut(stack_ptr.as_ptr(), layout.align()) };
             // if this wraps the address space, then the result is null and the layout
             // doesn't fit the remaining memory of our page, so error
-            if next_aligned_ptr.is_null() {
+            let Some(next_aligned_ptr) = NonNull::new(next_aligned_ptr) else {
                 return alloc_err();
-            }
-            // offset of `next_align_ptr` relative from our base page pointer
+            };
+            // offset of `next_align_ptr` relative from the top of the stack
             // SAFETY: `next_align_ptr` is higher in the memory than `stack_ptr`
-            let next_align_pageoffset =
-                unsafe { large_offset_from(next_aligned_ptr, self.page.as_ptr()) };
+            let align_advance =
+                unsafe { large_offset_from(next_aligned_ptr.as_ptr(), stack_ptr.as_ptr()) };
             // error if `next_aligned_ptr` falls outside of our page
-            if next_align_pageoffset >= self.page.page_size() {
-                return alloc_err();
-            }
-            // the new allocation will start at `next_aligned_ptr` and be `rounded_req_size`
-            // long; error if we do not have enough space for this allocation
-            // by the previous branch `self.page.page_size() - next_align_pageoffset` won't
-            // wrap (`self.page.page_size() - next_align_pageoffset` is the
-            // number of bytes available)
-            if rounded_req_size > self.page.page_size() - next_align_pageoffset {
+            if align_advance > self.bytes_left.get() {
                 return alloc_err();
             }
 
-            // if we reach here then [next_aligned_ptr .. next_aligned_ptr +
-            // rounded_req_size] lies entirely within our memory page
-            let alloc_slice_ptr: *mut [u8] =
-                ptr::slice_from_raw_parts_mut(next_aligned_ptr, rounded_req_size);
-            // SAFETY: the page pointer is nonnull and the addition doesn't wrap so the
-            // result is nonnull
-            let alloc_slice_ptr: NonNull<[u8]> = unsafe { NonNull::new_unchecked(alloc_slice_ptr) };
+            // the offset of the end of the requested allocation, relative to `stack_ptr`
+            // SAFETY: `align_advance` and `rounded_req_size` are bounded by the page size, and
+            // double the page size still fits in a `usize`.
+            let total_advance = unsafe { align_advance.unchecked_add(rounded_req_size) };
+            // if this doesn't fit our page, error
+            if total_advance > self.bytes_left.get() {
+                return alloc_err();
+            }
 
-            // SAFETY: `rounded_req_size` is a multiple of 8 (by rounding) and
-            // `next_align_pageoffset` is so, therefore `self.stack_offset` stays a multiple
-            // of 8 SAFETY: `next_align_pageoffset + rounded_req_size` is the
-            // first offset after the currently created allocation
-            // (`alloc_slice_ptr`)
-            self.stack_offset
-                .set(next_align_pageoffset + rounded_req_size);
+            // if we reach here then [next_aligned_ptr .. next_aligned_ptr + rounded_req_size)
+            // lies entirely within our memory page
 
-            self.bytes.set(self.bytes.get() + rounded_req_size);
-            Ok(alloc_slice_ptr)
+            // SAFETY: `total_advance` and `rounded_req_size` are multiples of 8, bounded by
+            // `self.bytes_left`
+            unsafe { self.advance_stack(total_advance) };
+            self.increment_alloc_count();
+            Ok(NonNull::<[u8]>::slice_from_raw_parts(
+                next_aligned_ptr,
+                rounded_req_size,
+            ))
         }
     }
 
@@ -421,61 +505,62 @@ unsafe impl Allocator for SecStackSinglePageAlloc {
     }
 
     unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
-        // catch zero sized allocations immediately so we do not have to bother with
-        // them
+        // catch zero sized allocations immediately so we do not have to bother with them
         if layout.size() == 0 {
             return;
         }
 
         // `ptr` must be returned by this allocator, so it lies in the currently used
         // part of the memory page
-        debug_assert!(self.page.as_ptr().addr() <= ptr.as_ptr().addr());
-        debug_assert!(ptr.as_ptr().addr() <= self.page.as_ptr().addr() + self.stack_offset.get());
+        debug_assert!(self.page.ptr() <= ptr);
+        debug_assert!(ptr.as_ptr() <= self.page.as_ptr().wrapping_add(self.stack_offset.get()));
 
-        // SAFETY: this `rounded_req_size` is identical to the value of
-        // `rounded_req_size` in `self.allocate_zeroed` when the block was first
-        // allocated since layout must fit the block returned by that function
-        // so `layout.size()` now is in the range `layout.size() ..=
-        // rounded_req_size` for the values back then this will be important for
-        // safety and correct functioning
+        // `layout` must fit the block returned by `allocate` so `layout.size()` now is in the
+        // range `layout.size() ..= rounded_req_size`. Therefore, this `rounded_req_size` is
+        // identical `rounded_req_size` in `allocate`
         let rounded_req_size = align_up_usize(layout.size(), 8);
 
         // The pointer we got from the caller might have provenance for only
         // `layout.size()` bytes. We reconstruct the pointer with our full page
         // provenance, so that `ptr` is valid for `rounded_req_size` byte writes.
-        let ptr = self.page.as_ptr_mut().with_addr(ptr.as_ptr().addr());
+        let ptr = self.page.ptr().with_addr(ptr.addr());
 
         // securely wipe the deallocated memory
         // SAFETY: `ptr` is valid for writes of `rounded_req_size` bytes since it was
         // previously successfully allocated (by the safety contract for this
         // function) and not yet deallocated
-        unsafe {
-            zeroize_mem(ptr, rounded_req_size);
-        }
-        // `self.bytes - rounded_req_size` doesn't overflow since the memory has
-        // previously been allocated
-        self.bytes.set(self.bytes.get() - rounded_req_size);
+        unsafe { zeroize_mem(ptr.as_ptr(), rounded_req_size) };
+
+        self.decrement_alloc_count();
 
         // if `self.bytes` is now 0 then this was the last allocation
         // hence we can reset the allocator: reset the stack offset
-        if self.bytes.get() == 0 {
-            self.stack_offset.set(0);
+        if self.n_allocations.get() == 0 {
+            unsafe { self.reset() };
             return;
         }
 
         // otherwise, if this allocation was the last one on the stack, rewind the stack
         // offset so we can reuse the memory for later allocation requests
 
-        // SAFETY: this doesn't overflow as `ptr` was returned by a previous allocation
-        // request so lies in our memory page, so `ptr` is larger than the page
-        // pointer
-        let alloc_start_offset = unsafe { large_offset_from(ptr, self.page.as_ptr()) };
-        let alloc_end_offset = alloc_start_offset + rounded_req_size;
-        // `alloc_end_offset` is the stack offset directly after it's allocation
-        if alloc_end_offset == self.stack_offset.get() {
-            // SAFETY: `alloc_start_offset` is a multiple of 8 since both `ptr` and the page
+        // offset of the start of the allocation relative to the page pointer
+        // SAFETY: doesn't overflow as `ptr` lies in our memory page,
+        // so `ptr` is larger than the page pointer
+        let alloc_offset = unsafe { large_offset_from(ptr.as_ptr(), self.page.as_ptr()) };
+        // if the allocation were the last allocation, then it would have this
+        // as its starting offset
+        // SAFETY: doesn't wrap since there is at least an allocation of size `rounded_req_size`
+        let hyp_alloc_offset = unsafe { self.stack_offset.get().unchecked_sub(rounded_req_size) };
+
+        if alloc_offset == hyp_alloc_offset {
+            // SAFETY: `alloc_start_offset` is a multiple of 8 since `ptr` and the page
             // pointer are 8 byte aligned
-            self.stack_offset.set(alloc_start_offset);
+            self.stack_offset.set(alloc_offset);
+
+            // SAFETY: doesn't wrap
+            let new_bytes_left = unsafe { self.bytes_left.get().unchecked_add(rounded_req_size) };
+            // SAFETY: stays multiple of 8
+            self.bytes_left.set(new_bytes_left);
         }
     }
 
@@ -490,78 +575,25 @@ unsafe impl Allocator for SecStackSinglePageAlloc {
             "`new_layout.size()` must be smaller than or equal to `old_layout.size()`"
         );
 
-        // catch zero sized allocations immediately so we do not have to bother with
-        // them
+        // catch zero sized allocations immediately so we do not have to bother with them
         if new_layout.size() == 0 {
             // SAFETY: safety contract must be uphold by the caller
             unsafe {
                 self.deallocate(ptr, old_layout);
             }
-            // SAFETY: `layout.align()` is a power of 2 since that is required by the
-            // `Layout` type
+            // SAFETY: `layout.align()` is a power of 2
             return Ok(unsafe { Self::allocate_zerosized(new_layout.align()) });
         }
 
         // `ptr` must be returned by this allocator, so it lies in the currently used
         // part of the memory page
-        debug_assert!(self.page.as_ptr().addr() <= ptr.as_ptr().addr());
-        debug_assert!(ptr.as_ptr().addr() <= self.page.as_ptr().addr() + self.stack_offset.get());
+        debug_assert!(self.page.ptr() <= ptr);
+        debug_assert!(ptr.as_ptr() <= self.page.as_ptr().wrapping_add(self.stack_offset.get()));
 
         // check whether the existing allocation has the requested alignment
         if is_aligned_ptr(ptr.as_ptr(), new_layout.align()) {
-            // old allocation has the (new) required alignment
-            // we can shrink the allocation in place
-            // for a non-final allocation (not last allocation on the memory page) this
-            // unfortunately fragments memory; we could as well just not shrink, but we want
-            // to zeroize memory as early as possible (and guaranty zeroization)
-            // so we do shrink
-
-            // round old layout size to a multiple of 8, since allocation sizes are
-            // multiples of 8
-            let rounded_size: usize = align_up_usize(old_layout.size(), 8);
-            // if the allocation is the final allocation in our memory page, then we can
-            // shrink
-
-            // shrink in place
-            let new_rounded_size: usize = align_up_usize(new_layout.size(), 8);
-            // SAFETY: `ptr` points to an allocation of size at least `rounded_size`, and
-            // `new_rounded_size` not larger, so `ptr + new_rounded_size` still points
-            // inside our memory page
-            // SAFETY: `new_rounded_size` is a multiple of 8 and `ptr` is 8 byte aligned so
-            // `new_alloc_end` is so too
-            let new_alloc_end: *mut u8 = unsafe { ptr.as_ptr().add(new_rounded_size) };
-            // doesn't wrap since `old_layout.size() >= new_layout.size()`, and the
-            // inequality is invariant under rounding up to a multiple of 8;
-            // also `size_decrease` is therefore a multiple of 8
-            let size_decrease: usize = rounded_size - new_rounded_size;
-            // securely wipe the deallocated memory
-            // SAFETY: `new_alloc_end` is valid for writes of `rounded_size -
-            // new_rounded_size` bytes since it is only `new_rounded_size` past
-            // `ptr`, which was successfully allocated (by the safety contract
-            // for this function) and not yet deallocated
-            unsafe {
-                zeroize_mem(new_alloc_end, size_decrease);
-            }
-            // decrement the number of allocated bytes by the allocation size reduction
-            self.bytes.set(self.bytes.get() - size_decrease);
-
-            // if the allocation is the final allocation in our memory page, then we can
-            // rewind the stack offset to limit memory fragmentation
-            // `ptr` is allocated with `self` and `rounded_size` fits it and is a multiple
-            // of 8
-            if self.ptr_is_last_allocation(ptr, rounded_size) {
-                // SAFETY: `size_decrease` is a multiple of 8 so `self.stack_offset` remains so
-                self.stack_offset
-                    .set(self.stack_offset.get() - size_decrease);
-            }
-
-            // create the pointer to the shrunken allocation
-            let alloc_slice_ptr: *mut [u8] =
-                ptr::slice_from_raw_parts_mut(ptr.as_ptr(), new_rounded_size);
-            // SAFETY: `ptr.as_ptr()` is nunnull by the type of `ptr`
-            let alloc_slice_ptr: NonNull<[u8]> = unsafe { NonNull::new_unchecked(alloc_slice_ptr) };
-
-            Ok(alloc_slice_ptr)
+            // SAFETY: uphold by caller, old pointer was already aligned
+            unsafe { self.shrink_in_place(ptr, old_layout.size(), new_layout.size()) }
         } else {
             // wrong alignment, we have to reallocate
             // SAFETY: safety contract must be uphold by the caller
@@ -580,8 +612,7 @@ unsafe impl Allocator for SecStackSinglePageAlloc {
             "`new_layout.size()` must be greater than or equal to `old_layout.size()`"
         );
 
-        // catch zero sized allocations immediately so we do not have to bother with
-        // them
+        // catch zero sized allocations immediately so we do not have to bother with them
         if old_layout.size() == 0 {
             // old allocation was zero sized so no need for deallocation
             return self.allocate(new_layout);
@@ -589,70 +620,39 @@ unsafe impl Allocator for SecStackSinglePageAlloc {
 
         // `ptr` must be returned by this allocator, so it lies in the currently used
         // part of the memory page
-        debug_assert!(self.page.as_ptr().addr() <= ptr.as_ptr().addr());
-        debug_assert!(ptr.as_ptr().addr() <= self.page.as_ptr().addr() + self.stack_offset.get());
+        debug_assert!(self.page.ptr() <= ptr);
+        debug_assert!(ptr.as_ptr() <= self.page.as_ptr().wrapping_add(self.stack_offset.get()));
 
-        // check whether the existing allocation has the requested alignment
-        if is_aligned_ptr(ptr.as_ptr(), new_layout.align()) {
-            // old allocation has the (new) required alignment
-            // if the allocation is the final allocation in our memory page, then we can
-            // increase the allocation in-place
+        // round old layout size to a multiple of 8, since allocation sizes are multiples of 8
+        let rounded_size: usize = align_up_usize(old_layout.size(), 8);
 
-            // round old layout size to a multiple of 8, since allocation sizes are
-            // multiples of 8
-            let rounded_size: usize = align_up_usize(old_layout.size(), 8);
-            // `ptr` is allocated with `self` and `rounded_size` fits it and is a multiple
-            // of 8
-            if self.ptr_is_last_allocation(ptr, rounded_size) {
-                // increase allocation in-place
-
-                let new_rounded_size: usize = align_up_usize(new_layout.size(), 8);
-                // if this wraps the address space, then the result is 0 and the layout doesn't
-                // fit the remaining memory of our page, so error
-                if new_rounded_size == 0 {
-                    return alloc_err();
-                }
-
-                // SAFETY: this doesn't overflow as `ptr` was returned by a previous allocation
-                // request so lies in our memory page, so `ptr` is larger than
-                // the page pointer
-                let alloc_start_offset =
-                    unsafe { large_offset_from(ptr.as_ptr(), self.page.as_ptr()) };
-                // if the requested allocation size doesn't fit the rest of our page, error
-                // the subtraction doesn't wrap since `alloc_start_offset` is the part of the
-                // page that is used (without counting the allocation currently
-                // being resized)
-                if new_rounded_size > self.page.page_size() - alloc_start_offset {
-                    return alloc_err();
-                }
-
-                // if we get here then the resized allocation fits the rest of our memory page
-                // this doesn't wrap since `new_layout.size() >= old_layout.size()` so after
-                // rounding both to a multiple of 8, `new_rounded_size >= rounded_size`
-                // since both values are multiples of 8, `size_increase` is so too
-                let size_increase: usize = new_rounded_size - rounded_size;
-                // increase the number of allocated bytes by the allocation size increase
-                self.bytes.set(self.bytes.get() + size_increase);
-                // and the stack offset
-                // SAFETY: `size_increase` is a multiple of 8 so `self.stack_offset` remains so
-                self.stack_offset
-                    .set(self.stack_offset.get() + size_increase);
-
-                // create the pointer to the grown allocation
-                let alloc_slice_ptr: *mut [u8] =
-                    ptr::slice_from_raw_parts_mut(ptr.as_ptr(), new_rounded_size);
-                // SAFETY: `ptr.as_ptr()` is non-null by the type of `ptr`
-                let alloc_slice_ptr: NonNull<[u8]> =
-                    unsafe { NonNull::new_unchecked(alloc_slice_ptr) };
-
-                return Ok(alloc_slice_ptr);
+        // if we are both the last allocation and have sufficient alignment, then we can grow the
+        // allocation in-place, otherwise simply reallocate
+        if is_aligned_ptr(ptr.as_ptr(), new_layout.align())
+            && self.ptr_is_last_allocation(ptr, rounded_size)
+        {
+            // check whether we have enough space left for the grown allocation
+            // NOTE: the RHS doesn't wrap since twice the page size fits in a `usize`
+            if new_layout.size() > self.bytes_left.get() + rounded_size {
+                return alloc_err();
             }
+
+            let new_rounded_size: usize = align_up_usize(new_layout.size(), 8);
+
+            // SAFETY: doesn't wrap since `new_layout.size() >= old_layout.size()` and this is
+            // preserved under rounding
+            let size_increase: usize = unsafe { new_rounded_size.unchecked_sub(rounded_size) };
+            // SAFETY: we have at least `new_layout.size() - rounded_size` bytes left, but the
+            // number of bytes left is a multiple of 8, so we have at least
+            // `new_rounded_size - rounded_size == size_increase` bytes left; also `size_increase`
+            // is a multiple of 8
+            unsafe { self.advance_stack(size_increase) };
+
+            Ok(NonNull::slice_from_raw_parts(ptr, new_rounded_size))
+        } else {
+            // SAFETY: uphold by caller
+            unsafe { self.realloc_grow(ptr, old_layout, new_layout) }
         }
-        // if the alignment of the old allocation is not enough or the allocation is not
-        // the last on our memory page, then fall back to making a new
-        // allocation and deallocating the older SAFETY: caller must uphold
-        // safety contract
-        unsafe { self.realloc_grow(ptr, old_layout, new_layout) }
     }
 
     unsafe fn grow(&self, ptr: NonNull<u8>, old_layout: Layout, new_layout: Layout) -> AllocResult {

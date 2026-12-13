@@ -31,7 +31,7 @@ pub enum PageAllocError {
 impl Page {
     /// Get a mutable pointer to the start of the memory page.
     fn as_c_ptr_mut(&self) -> *mut c_void {
-        self.as_ptr_mut() as *mut c_void
+        self.as_ptr() as *mut c_void
     }
 
     /// Allocate a new page of memory using `VirtualAlloc`.
@@ -60,7 +60,6 @@ impl Page {
             };
             Ok(Self {
                 page_ptr,
-                page_size,
                 _phantom_pagemem: core::marker::PhantomData,
             })
         }
@@ -78,7 +77,7 @@ impl Page {
     fn lock(&mut self) -> Result<(), windows::core::Error> {
         use windows::Win32::System::Memory::VirtualLock;
 
-        unsafe { VirtualLock(self.as_c_ptr_mut(), self.page_size()) }
+        unsafe { VirtualLock(self.as_c_ptr_mut(), self.size()) }
     }
 
     /// Allocate a new page of memory using `VirtualAlloc` and `VirtualLock`

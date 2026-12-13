@@ -21,7 +21,7 @@ pub enum PageAllocError {
 impl Page {
     /// Get a mutable pointer to the start of the memory page.
     fn as_c_ptr_mut(&self) -> *mut c_void {
-        self.as_ptr_mut() as *mut c_void
+        self.as_ptr() as *mut c_void
     }
 
     /// Allocate a new page of memory using (anonymous) `mmap` with the
@@ -65,7 +65,6 @@ impl Page {
         let page_ptr = unsafe { NonNull::new_unchecked(page_ptr as *mut u8) };
         Ok(Self {
             page_ptr,
-            page_size,
             _phantom_pagemem: core::marker::PhantomData,
         })
     }
@@ -81,7 +80,7 @@ impl Page {
     /// use a swap space encrypted with an ephemeral secret key, and
     /// hibernation should be disabled (both on the OS level).
     fn mlock(&mut self) -> Result<(), rustix::io::Errno> {
-        unsafe { rustix::mm::mlock(self.as_c_ptr_mut(), self.page_size()) }
+        unsafe { rustix::mm::mlock(self.as_c_ptr_mut(), self.size()) }
     }
 
     /// Allocate a new page of memory using (anonymous) `mmap` with the
@@ -107,7 +106,7 @@ impl Drop for Page {
             // SAFETY: we allocated/mapped this page in the constructor so it is safe to
             // unmap now. `munmap` also unlocks a page if it was locked so it is
             // not necessary to `munlock` the page if it was locked.
-            rustix::mm::munmap(ptr, self.page_size()).unwrap();
+            rustix::mm::munmap(ptr, self.size()).unwrap();
         }
         // SAFETY: `NonNull<u8>` and `usize` both do not drop so we need not
         // worry about subsequent drops
