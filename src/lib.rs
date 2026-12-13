@@ -48,15 +48,14 @@
 //!
 //! ```
 //! use core::alloc::Allocator;
-//! use secmem_alloc::sec_alloc::SecStackSinglePageAlloc;
+//! use secmem_alloc::SinglePageBumpAlloc;
 //!
 //! fn get_secret_key<A: Allocator>(buf: &mut Box<[u8; 256], A>) {
 //!     // fill `buf` with the bytes of the secret key
 //! }
 //!
 //! fn main() {
-//!     let allocator: SecStackSinglePageAlloc =
-//!         SecStackSinglePageAlloc::new().expect("could not create allocator");
+//!     let allocator = SinglePageBumpAlloc::new().expect("could not create allocator");
 //!     let mut key = Box::new_in([0_u8; 256], &allocator);
 //!     get_secret_key(&mut key);
 //!
@@ -99,6 +98,8 @@ pub use zeroize::zeroize_mem;
 
 pub mod sec_alloc;
 pub mod zeroizing_alloc;
+
+pub use sec_alloc::SinglePageBumpAlloc;
 
 #[cfg(test)]
 mod tests {

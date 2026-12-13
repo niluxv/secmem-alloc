@@ -30,7 +30,7 @@ use core::ptr::{self, NonNull};
 
 type AllocResult = Result<NonNull<[u8]>, core::alloc::AllocError>;
 
-/// Memory allocator for confidential memory, see module-level documentation.
+/// Memory allocator for confidential memory, see [module-level documentation].
 ///
 /// Bump allocator backed by a single page of memory. This is efficient for
 /// stacked when allocations are performed in a stack-like manner, or all
@@ -65,7 +65,9 @@ type AllocResult = Result<NonNull<[u8]>, core::alloc::AllocError>;
 /// like manner, that is, always only deallocate, shrink or grow the
 /// last created allocation, and request at most 8 byte alignment for all but
 /// the first allocation.
-pub struct SecStackSinglePageAlloc {
+///
+/// [module-level documentation]: crate::sec_alloc
+pub struct SinglePageBumpAlloc {
     /// The number of current non-zero allocations.
     // This could even be a `u16`. That would support up to 64Ki allocations,
     // and since each allocation is at least 8 bytes, page sizes of up to
@@ -90,8 +92,8 @@ pub struct SecStackSinglePageAlloc {
     bytes_left: Cell<usize>,
 }
 
-impl SecStackSinglePageAlloc {
-    #[cfg(test)]
+#[cfg(test)]
+impl SinglePageBumpAlloc {
     /// Panic on inconsistent internal state.
     fn consistency_check(&self) {
         let n_allocations = self.n_allocations.get();
@@ -123,7 +125,7 @@ impl SecStackSinglePageAlloc {
     }
 }
 
-impl Drop for SecStackSinglePageAlloc {
+impl Drop for SinglePageBumpAlloc {
     fn drop(&mut self) {
         // SAFETY: if any memory leaked, we need to abort since we are about to
         // deallocate the backing memory
@@ -143,9 +145,9 @@ impl Drop for SecStackSinglePageAlloc {
     }
 }
 
-#[cfg(any(unix, windows))]
-impl SecStackSinglePageAlloc {
-    /// Create a new `SecStackSinglePageAlloc` allocator. This allocates one
+#[cfg(any(unix, windows, miri))]
+impl SinglePageBumpAlloc {
+    /// Create a new `SinglePageBumpAlloc` allocator. This allocates one
     /// page of memory to be used by the allocator. This page is only
     /// released once the allocator is dropped.
     ///
@@ -169,7 +171,7 @@ impl SecStackSinglePageAlloc {
     }
 }
 
-impl SecStackSinglePageAlloc {
+impl SinglePageBumpAlloc {
     /// Returns `true` iff `ptr` points to the final allocation on the memory
     /// page of `self`.
     ///
@@ -415,7 +417,7 @@ impl SecStackSinglePageAlloc {
     }
 }
 
-unsafe impl Allocator for SecStackSinglePageAlloc {
+unsafe impl Allocator for SinglePageBumpAlloc {
     // The backing memory is zeroed on deallocation and `mmap` initialises the
     // memory with zeros so every allocation has zeroed memory.
     // We always return a multiple of 8 bytes and a minimal alignment of 8. This
@@ -686,13 +688,13 @@ mod tests {
 
     #[test]
     fn create_consistency() {
-        let allocator = SecStackSinglePageAlloc::new().expect("allocator creation failed");
+        let allocator = SinglePageBumpAlloc::new().expect("allocator creation failed");
         allocator.consistency_check();
     }
 
     #[test]
     fn box_allocation_8b() {
-        let allocator = SecStackSinglePageAlloc::new().expect("allocator creation failed");
+        let allocator = SinglePageBumpAlloc::new().expect("allocator creation failed");
         allocator.consistency_check();
         {
             let _heap_mem = Box::new_in([1u8; 8], &allocator);
@@ -704,7 +706,7 @@ mod tests {
 
     #[test]
     fn box_allocation_9b() {
-        let allocator = SecStackSinglePageAlloc::new().expect("allocator creation failed");
+        let allocator = SinglePageBumpAlloc::new().expect("allocator creation failed");
         allocator.consistency_check();
         {
             let _heap_mem = Box::new_in([1u8; 9], &allocator);
@@ -716,7 +718,7 @@ mod tests {
 
     #[test]
     fn box_allocation_zst() {
-        let allocator = SecStackSinglePageAlloc::new().expect("allocator creation failed");
+        let allocator = SinglePageBumpAlloc::new().expect("allocator creation failed");
         allocator.consistency_check();
         {
             let _heap_mem = Box::new_in([(); 8], &allocator);
@@ -728,7 +730,7 @@ mod tests {
 
     #[test]
     fn multiple_box_allocations() {
-        let allocator = SecStackSinglePageAlloc::new().expect("allocator creation failed");
+        let allocator = SinglePageBumpAlloc::new().expect("allocator creation failed");
         allocator.consistency_check();
         {
             let _heap_mem = Box::new_in([1u8; 9], &allocator);
@@ -750,7 +752,7 @@ mod tests {
 
     #[test]
     fn multiple_box_allocations_high_align() {
-        let allocator = SecStackSinglePageAlloc::new().expect("allocator creation failed");
+        let allocator = SinglePageBumpAlloc::new().expect("allocator creation failed");
         allocator.consistency_check();
         {
             let _heap_mem = Box::new_in([Align16(1); 5], &allocator);
@@ -772,7 +774,7 @@ mod tests {
 
     #[test]
     fn multiple_box_allocations_mixed_align() {
-        let allocator = SecStackSinglePageAlloc::new().expect("allocator creation failed");
+        let allocator = SinglePageBumpAlloc::new().expect("allocator creation failed");
         allocator.consistency_check();
         {
             let _heap_mem = Box::new_in([1u8; 17], &allocator);
@@ -794,7 +796,7 @@ mod tests {
 
     #[test]
     fn many_box_allocations_mixed_align_nonstacked_drop() {
-        let allocator = SecStackSinglePageAlloc::new().expect("allocator creation failed");
+        let allocator = SinglePageBumpAlloc::new().expect("allocator creation failed");
         allocator.consistency_check();
         {
             let heap_mem1 = Box::new_in([Align16(1); 11], &allocator);
@@ -824,7 +826,7 @@ mod tests {
 
     #[test]
     fn vec_allocation_9b() {
-        let allocator = SecStackSinglePageAlloc::new().expect("allocator creation failed");
+        let allocator = SinglePageBumpAlloc::new().expect("allocator creation failed");
         allocator.consistency_check();
         {
             let _heap_mem = Vec::<u8, _>::with_capacity_in(9, &allocator);
@@ -836,7 +838,7 @@ mod tests {
 
     #[test]
     fn vec_allocation_grow_repeated() {
-        let allocator = SecStackSinglePageAlloc::new().expect("allocator creation failed");
+        let allocator = SinglePageBumpAlloc::new().expect("allocator creation failed");
         allocator.consistency_check();
         {
             let mut heap_mem = Vec::<u8, _>::with_capacity_in(9, &allocator);
@@ -852,7 +854,7 @@ mod tests {
 
     #[test]
     fn vec_allocation_nonfinal_grow() {
-        let allocator = SecStackSinglePageAlloc::new().expect("allocator creation failed");
+        let allocator = SinglePageBumpAlloc::new().expect("allocator creation failed");
         allocator.consistency_check();
         {
             let mut heap_mem = Vec::<u8, _>::with_capacity_in(9, &allocator);
@@ -873,7 +875,7 @@ mod tests {
 
     #[test]
     fn vec_allocation_shrink() {
-        let allocator = SecStackSinglePageAlloc::new().expect("allocator creation failed");
+        let allocator = SinglePageBumpAlloc::new().expect("allocator creation failed");
         allocator.consistency_check();
         {
             let mut heap_mem = Vec::<u8, _>::with_capacity_in(9, &allocator);
@@ -889,7 +891,7 @@ mod tests {
 
     #[test]
     fn vec_allocation_nonfinal_shrink() {
-        let allocator = SecStackSinglePageAlloc::new().expect("allocator creation failed");
+        let allocator = SinglePageBumpAlloc::new().expect("allocator creation failed");
         allocator.consistency_check();
         {
             let mut heap_mem = Vec::<u8, _>::with_capacity_in(9, &allocator);
@@ -910,7 +912,7 @@ mod tests {
 
     #[test]
     fn allocate_zeroed() {
-        let allocator = SecStackSinglePageAlloc::new().expect("allocator creation failed");
+        let allocator = SinglePageBumpAlloc::new().expect("allocator creation failed");
 
         let layout = Layout::new::<[u8; 16]>();
         let ptr = allocator

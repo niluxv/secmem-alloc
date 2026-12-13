@@ -46,15 +46,15 @@ written to swap.
 #![feature(allocator_api)]
 
 use secmem_alloc::allocator_api::{Allocator, Box};
-use secmem_alloc::sec_alloc::SecStackSinglePageAlloc;
+use secmem_alloc::sec_alloc::SinglePageBumpAlloc;
 
 fn get_secret_key<A: Allocator>(buf: &mut Box<[u8; 256], A>) {
     // fill `buf` with the bytes of the secret key
 }
 
 fn main() {
-    let allocator: SecStackSinglePageAlloc =
-        SecStackSinglePageAlloc::new().expect("could not create allocator");
+    let allocator: SinglePageBumpAlloc =
+        SinglePageBumpAlloc::new().expect("could not create allocator");
     let mut key = Box::new_in([0_u8; 256], &allocator);
     get_secret_key(&mut key);
 
