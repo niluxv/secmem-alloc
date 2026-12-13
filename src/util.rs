@@ -2,18 +2,6 @@
 //!
 //! Mainly stable replacements for nightly only functionality.
 
-/// Assert that `condition` holds. If not, then abort rather than unwind.
-///
-/// The assert is only executed if debug assertions and the std feature are enabled.
-macro_rules! debug_assert_abort {
-    ($condition:expr) => {
-        if (cfg!(all(debug_assertions, feature = "std")) && !($condition)) {
-            std::process::abort();
-        }
-    };
-}
-pub(crate) use debug_assert_abort;
-
 use core::ptr::NonNull;
 
 /// Return `Err(AllocError)`, with a hint that the code branch is unlikely.

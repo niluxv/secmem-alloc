@@ -9,9 +9,7 @@
 //! in memory but not dropped. This can happen for example when resizing
 //! [`Vec`]s.
 
-use crate::util::debug_assert_abort;
 use crate::zeroize::zeroize_mem;
-use alloc::alloc::handle_alloc_error;
 use core::alloc::{AllocError, Allocator, GlobalAlloc, Layout};
 use core::ptr::NonNull;
 
@@ -36,29 +34,18 @@ impl<A> ZeroizeAlloc<A> {
 
 unsafe impl<A: GlobalAlloc> GlobalAlloc for ZeroizeAlloc<A> {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        // debug assertions
-        // SAFETY: the allocator is not allowed to unwind (panic!)
-        // zero sized allocations are not allowed
-        debug_assert_abort!(layout.size() != 0);
+        // SAFETY: we only panic if the caller didn't uphold the safety contract
+        debug_assert_ne!(layout.size(), 0);
 
-        // SAFETY: caller must uphold the safety contract of `GlobalAlloc::alloc`.
+        // SAFETY: uphold by caller
         unsafe { self.backend_alloc.alloc(layout) }
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        // debug assertions
-        // SAFETY: the allocator is not allowed to unwind (panic!)
-        // null pointers are never allowed
-        debug_assert_abort!(!ptr.is_null());
-        // zero sized allocations are not allowed
-        debug_assert_abort!(layout.size() != 0);
-
-        if cfg!(debug_assertions) {
-            // you can't wrap around the address space
-            if ptr.addr().checked_add(layout.size()).is_none() {
-                handle_alloc_error(layout);
-            }
-        }
+        // SAFETY: we only panic if the caller didn't uphold the safety contract
+        debug_assert!(!ptr.is_null());
+        debug_assert_ne!(layout.size(), 0);
+        debug_assert!(ptr.addr().checked_add(layout.size()).is_some());
 
         // securely wipe the deallocated memory
         // SAFETY: `ptr` is valid for writes of `layout.size()` bytes since it was
@@ -68,18 +55,15 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for ZeroizeAlloc<A> {
         unsafe {
             zeroize_mem(ptr, layout.size());
         }
-        // SAFETY: caller must uphold the safety contract of `GlobalAlloc::dealloc`.
+        // SAFETY: uphold by caller
         unsafe { self.backend_alloc.dealloc(ptr, layout) }
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        // debug assertions
-        // SAFETY: the allocator is not allowed to unwind (panic!)
-        // zero sized allocations are not allowed
-        debug_assert_abort!(layout.size() != 0);
+        // SAFETY: we only panic if the caller didn't uphold the safety contract
+        debug_assert_ne!(layout.size(), 0);
 
-        // SAFETY: caller must uphold the safety contract of
-        // `GlobalAlloc::alloc_zeroed`.
+        // SAFETY: uphold by caller
         unsafe { self.backend_alloc.alloc_zeroed(layout) }
     }
 
@@ -104,12 +88,10 @@ unsafe impl<A: Allocator> Allocator for ZeroizeAlloc<A> {
         // securely wipe the deallocated memory
         // SAFETY: `ptr` is valid for writes of `layout.size()` bytes since it was
         // previously successfully allocated and not yet deallocated
-        // SAFETY: `ptr` is at least `layout.align()` byte aligned and this is a power
-        // of two
         unsafe {
             zeroize_mem(ptr.as_ptr(), layout.size());
         }
-        // SAFETY: caller must uphold the safety contract of `Allocator::deallocate`
+        // SAFETY: uphold by caller
         unsafe { self.backend_alloc.deallocate(ptr, layout) }
     }
 

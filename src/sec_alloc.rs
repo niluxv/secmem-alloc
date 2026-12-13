@@ -207,6 +207,7 @@ impl SecStackSinglePageAlloc {
     /// `advance` must be a multiple of 8, and `advance` bounded by `self.bytes_left`.
     #[inline]
     unsafe fn advance_stack(&self, advance: usize) {
+        // SAFETY: we only panic if the caller didn't uphold the safety contract
         debug_assert!(advance <= self.bytes_left.get());
         debug_assert_eq!(advance % 8, 0);
 
@@ -230,6 +231,7 @@ impl SecStackSinglePageAlloc {
     /// `recess` must be a multiple of 8 and bounded by `self.stack_offset`.
     #[inline]
     unsafe fn recede_stack(&self, recess: usize) {
+        // SAFETY: we only panic if the caller didn't uphold the safety contract
         debug_assert!(recess <= self.stack_offset.get());
         debug_assert_eq!(recess % 8, 0);
 
@@ -276,6 +278,7 @@ impl SecStackSinglePageAlloc {
     /// `align` must be a power of 2
     #[must_use]
     pub unsafe fn allocate_zerosized(align: usize) -> NonNull<[u8]> {
+        // SAFETY: we only panic if the caller didn't uphold the safety contract
         debug_assert!(align.is_power_of_two());
 
         // SAFETY: creating a pointer is safe, using it not; `dangling` is non-null
@@ -303,6 +306,7 @@ impl SecStackSinglePageAlloc {
         new_layout: Layout,
     ) -> AllocResult {
         // default implementation of `Allocator::shrink` from std
+        // SAFETY: we only panic if the caller didn't uphold the safety contract
         debug_assert!(
             new_layout.size() <= old_layout.size(),
             "`new_layout.size()` must be smaller than or equal to `old_layout.size()`"
@@ -335,6 +339,7 @@ impl SecStackSinglePageAlloc {
         old_size: usize,
         new_size: usize,
     ) -> AllocResult {
+        // SAFETY: we only panic if the caller didn't uphold the safety contract
         debug_assert!(new_size <= old_size);
 
         // round size to `8` to obtain the originally allocated size
@@ -388,6 +393,7 @@ impl SecStackSinglePageAlloc {
         new_layout: Layout,
     ) -> AllocResult {
         // default implementation of `Allocator::grow` from std
+        // SAFETY: we only panic if the caller didn't uphold the safety contract
         debug_assert!(
             new_layout.size() >= old_layout.size(),
             "`new_layout.size()` must be greater than or equal to `old_layout.size()`"
@@ -416,6 +422,7 @@ unsafe impl Allocator for SecStackSinglePageAlloc {
     // allows for fast zeroization and reduces the chance for (external) memory
     // fragmentation, at the cost of increased internal memory fragmentation.
     fn allocate_zeroed(&self, layout: Layout) -> AllocResult {
+        // SAFETY: we only panic if the caller didn't uphold the safety contract
         debug_assert!(layout.align().is_power_of_two());
 
         // catch zero sized allocations immediately so we do not have to bother with
@@ -510,6 +517,7 @@ unsafe impl Allocator for SecStackSinglePageAlloc {
             return;
         }
 
+        // SAFETY: we only panic if the caller didn't uphold the safety contract
         // `ptr` must be returned by this allocator, so it lies in the currently used
         // part of the memory page
         debug_assert!(self.page.ptr() <= ptr);
@@ -570,6 +578,7 @@ unsafe impl Allocator for SecStackSinglePageAlloc {
         old_layout: Layout,
         new_layout: Layout,
     ) -> AllocResult {
+        // SAFETY: we only panic if the caller didn't uphold the safety contract
         debug_assert!(
             new_layout.size() <= old_layout.size(),
             "`new_layout.size()` must be smaller than or equal to `old_layout.size()`"
@@ -607,6 +616,7 @@ unsafe impl Allocator for SecStackSinglePageAlloc {
         old_layout: Layout,
         new_layout: Layout,
     ) -> AllocResult {
+        // SAFETY: we only panic if the caller didn't uphold the safety contract
         debug_assert!(
             new_layout.size() >= old_layout.size(),
             "`new_layout.size()` must be greater than or equal to `old_layout.size()`"
